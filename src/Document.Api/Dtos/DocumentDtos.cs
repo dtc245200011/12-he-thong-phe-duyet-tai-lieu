@@ -47,3 +47,14 @@ public sealed record DocumentDetailDto(
 
 // Error DTO thống nhất cho toàn bộ API
 public sealed record ApiError(string Code, string Message);
+
+// Thông điệp đẩy qua SignalR khi trạng thái tài liệu thay đổi
+public sealed record DocumentNotificationDto(
+    Guid DocumentId,
+    string Title,
+    string EventType,      // DocumentSubmitted | DocumentApproved | DocumentRejected
+    string NewStatus,
+    string PerformedBy,
+    string Message,
+    DateTimeOffset Timestamp
+);

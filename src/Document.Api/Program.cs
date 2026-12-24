@@ -1,8 +1,13 @@
 using Document.Api.Dtos;
 using Document.Api.Models;
+using Document.Api.Hubs;
+using Microsoft.AspNetCore.SignalR;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSignalR();
+
 var app = builder.Build();
+app.MapHub<DocumentHub>("/hubs/documents");
 
 var documents = new List<DocumentEntity>();
 
@@ -81,8 +86,8 @@ app.MapGet("/documents/{id:guid}", (Guid id) =>
         : Results.Ok(MapToDetailDto(entity));
 });
 
-// 4. POST /documents/{id}/submit - Gửi tài liệu phê duyệt (Draft -> Submitted)
-app.MapPost("/documents/{id:guid}/submit", (Guid id) =>
+// 4. POST /documents/{id}/submit-with-notification - Gửi tài liệu phê duyệt và đẩy thông báo real-time
+app.MapPost("/documents/{id:guid}/submit", async (Guid id, IHubContext<DocumentHub> hubContext) =>
 {
     var entity = documents.FirstOrDefault(d => d.Id == id);
     if (entity is null)
@@ -101,104 +106,90 @@ app.MapPost("/documents/{id:guid}/submit", (Guid id) =>
     entity.Status = "Submitted";
     entity.UpdatedAt = now;
     entity.History.Add(new ApprovalHistoryEntity(
-        Id: Guid.NewGuid(),
-        Action: "Submitted",
-        FromStatus: "Draft",
-        ToStatus: "Submitted",
-        PerformedBy: entity.CreatedBy,
-        Comment: "Gui tai lieu vao quy trinh phe duyet",
-        Timestamp: now
-    ));
+        Guid.NewGuid(), "Submitted", "Draft", "Submitted",
+        entity.CreatedBy, "Gui tai lieu vao quy trinh phe duyet", now));
+
+    // Đẩy thông báo real-time tới Người phê duyệt (Approver)
+    var notification = new DocumentNotificationDto(
+        entity.Id, entity.Title, "DocumentSubmitted", entity.Status,
+        entity.CreatedBy, $"Ban co tai lieu moi can phe duyet tu {entity.CreatedBy}.", now);
+
+    await hubContext.Clients
+        .Group(DocumentHub.GetUserGroup(entity.Approver))
+        .SendAsync("DocumentNotification", notification);
 
     return Results.Ok(MapToDetailDto(entity));
 });
 
-// 5. POST /documents/{id}/approve - Phê duyệt tài liệu (Submitted -> Approved)
-app.MapPost("/documents/{id:guid}/approve", (Guid id, ReviewDocumentRequest request) =>
+
+// 5. POST /documents/{id}/approve-with-notification - Phê duyệt tài liệu và đẩy thông báo real-time
+app.MapPost("/documents/{id:guid}/approve", async (Guid id, ReviewDocumentRequest request, IHubContext<DocumentHub> hubContext) =>
 {
     var entity = documents.FirstOrDefault(d => d.Id == id);
     if (entity is null)
-    {
         return Results.NotFound(new ApiError("DOCUMENT_NOT_FOUND", $"Khong tim thay tai lieu voi ma {id}."));
-    }
 
     if (string.IsNullOrWhiteSpace(request.PerformedBy))
-    {
         return Results.BadRequest(new ApiError("INVALID_REVIEWER", "Thieu thong tin nguoi thuc hien phe duyet."));
-    }
 
     if (!entity.Approver.Equals(request.PerformedBy.Trim(), StringComparison.OrdinalIgnoreCase))
-    {
-        return Results.BadRequest(new ApiError(
-            "UNAUTHORIZED_APPROVER",
-            $"Nguoi duyet duoc chi dinh la '{entity.Approver}', khong phai '{request.PerformedBy}'."));
-    }
+        return Results.BadRequest(new ApiError("UNAUTHORIZED_APPROVER", $"Nguoi duyet duoc chi dinh la '{entity.Approver}'."));
 
     if (entity.Status != "Submitted")
-    {
-        return Results.Conflict(new ApiError(
-            "INVALID_STATE_TRANSITION",
-            $"Chi co the phe duyet tai lieu o trang thai Submitted. Trang thai hien tai: {entity.Status}."));
-    }
+        return Results.Conflict(new ApiError("INVALID_STATE_TRANSITION", $"Chi co the phe duyet tai lieu o trang thai Submitted."));
 
     var now = DateTimeOffset.UtcNow;
     entity.Status = "Approved";
     entity.UpdatedAt = now;
+    var comment = request.Comment?.Trim() ?? "Dong y phe duyet";
     entity.History.Add(new ApprovalHistoryEntity(
-        Id: Guid.NewGuid(),
-        Action: "Approved",
-        FromStatus: "Submitted",
-        ToStatus: "Approved",
-        PerformedBy: request.PerformedBy.Trim(),
-        Comment: request.Comment?.Trim() ?? "Dong y phe duyet",
-        Timestamp: now
-    ));
+        Guid.NewGuid(), "Approved", "Submitted", "Approved",
+        request.PerformedBy.Trim(), comment, now));
+
+    // Đẩy thông báo real-time về Người tạo (CreatedBy)
+    var notification = new DocumentNotificationDto(
+        entity.Id, entity.Title, "DocumentApproved", entity.Status,
+        request.PerformedBy.Trim(), $"Tai lieu da duoc phe duyet. Ghi chu: {comment}", now);
+
+    await hubContext.Clients
+        .Group(DocumentHub.GetUserGroup(entity.CreatedBy))
+        .SendAsync("DocumentNotification", notification);
 
     return Results.Ok(MapToDetailDto(entity));
 });
 
-// 6. POST /documents/{id}/reject - Từ chối tài liệu (Submitted -> Rejected)
-app.MapPost("/documents/{id:guid}/reject", (Guid id, ReviewDocumentRequest request) =>
+// 6. POST /documents/{id}/reject-with-notification - Từ chối tài liệu và đẩy thông báo real-time
+app.MapPost("/documents/{id:guid}/reject", async (Guid id, ReviewDocumentRequest request, IHubContext<DocumentHub> hubContext) =>
 {
     var entity = documents.FirstOrDefault(d => d.Id == id);
     if (entity is null)
-    {
         return Results.NotFound(new ApiError("DOCUMENT_NOT_FOUND", $"Khong tim thay tai lieu voi ma {id}."));
-    }
 
     if (string.IsNullOrWhiteSpace(request.PerformedBy) || string.IsNullOrWhiteSpace(request.Comment))
-    {
-        return Results.BadRequest(new ApiError(
-            "INVALID_REJECTION",
-            "Khi tu choi tai lieu bat buoc phai nhap nguoi thuc hien va ly do tu choi."));
-    }
+        return Results.BadRequest(new ApiError("INVALID_REJECTION", "Bat buoc nhap nguoi thuc hien va ly do tu choi."));
 
     if (!entity.Approver.Equals(request.PerformedBy.Trim(), StringComparison.OrdinalIgnoreCase))
-    {
-        return Results.BadRequest(new ApiError(
-            "UNAUTHORIZED_APPROVER",
-            $"Nguoi duyet duoc chi dinh la '{entity.Approver}', khong phai '{request.PerformedBy}'."));
-    }
+        return Results.BadRequest(new ApiError("UNAUTHORIZED_APPROVER", $"Nguoi duyet duoc chi dinh la '{entity.Approver}'."));
 
     if (entity.Status != "Submitted")
-    {
-        return Results.Conflict(new ApiError(
-            "INVALID_STATE_TRANSITION",
-            $"Chi co the tu choi tai lieu o trang thai Submitted. Trang thai hien tai: {entity.Status}."));
-    }
+        return Results.Conflict(new ApiError("INVALID_STATE_TRANSITION", $"Chi co the tu choi tai lieu o trang thai Submitted."));
 
     var now = DateTimeOffset.UtcNow;
     entity.Status = "Rejected";
     entity.UpdatedAt = now;
+    var comment = request.Comment.Trim();
     entity.History.Add(new ApprovalHistoryEntity(
-        Id: Guid.NewGuid(),
-        Action: "Rejected",
-        FromStatus: "Submitted",
-        ToStatus: "Rejected",
-        PerformedBy: request.PerformedBy.Trim(),
-        Comment: request.Comment.Trim(),
-        Timestamp: now
-    ));
+        Guid.NewGuid(), "Rejected", "Submitted", "Rejected",
+        request.PerformedBy.Trim(), comment, now));
+
+    // Đẩy thông báo real-time về Người tạo (CreatedBy)
+    var notification = new DocumentNotificationDto(
+        entity.Id, entity.Title, "DocumentRejected", entity.Status,
+        request.PerformedBy.Trim(), $"Tai lieu bi tu choi. Ly do: {comment}", now);
+
+    await hubContext.Clients
+        .Group(DocumentHub.GetUserGroup(entity.CreatedBy))
+        .SendAsync("DocumentNotification", notification);
 
     return Results.Ok(MapToDetailDto(entity));
 });
