@@ -2,9 +2,11 @@ using Document.Api.Dtos;
 using Document.Api.Models;
 using Document.Api.Hubs;
 using Microsoft.AspNetCore.SignalR;
+using Document.Api.GraphQL;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSignalR();
+builder.Services.AddSingleton<ConnectionTracker>();
 
 var app = builder.Build();
 app.MapHub<DocumentHub>("/hubs/documents");
@@ -194,7 +196,25 @@ app.MapPost("/documents/{id:guid}/reject", async (Guid id, ReviewDocumentRequest
     return Results.Ok(MapToDetailDto(entity));
 });
 
+// 7. POST /graphql - Truy vấn linh hoạt danh sách tài liệu theo trường yêu cầu
+app.MapPost("/graphql", (GraphqlRequest? request) =>
+{
+    var result = DocumentGraphqlEngine.ExecuteQuery(request?.Query, documents);
+
+    // Trả 400 BadRequest khi truy vấn lỗi và 200 OK khi hợp lệ (theo quy ước bài thực hành Chương 4)
+    return result.HasErrors
+        ? Results.BadRequest(result)
+        : Results.Ok(result);
+});
+
+app.MapGet("/connections", (ConnectionTracker tracker) => Results.Ok(new
+{
+    activeConnections = tracker.ActiveCount,
+    clients = tracker.GetActiveConnections()
+}));
+
 app.Run();
+
 
 static DocumentSummaryDto MapToSummaryDto(DocumentEntity d) =>
     new(d.Id, d.Title, d.CreatedBy, d.Approver, d.Status, d.CreatedAt, d.UpdatedAt);
