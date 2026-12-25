@@ -1,7 +1,8 @@
-﻿using System.Text;
-using System.Text.Json;
-using Document.Contracts;
+﻿using Document.Contracts;
+using Microsoft.AspNetCore.Connections;
 using RabbitMQ.Client;
+using System.Text;
+using System.Text.Json;
 
 namespace Document.Api.Messaging;
 
