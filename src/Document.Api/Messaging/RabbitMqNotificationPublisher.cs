@@ -1,8 +1,7 @@
-﻿using Document.Contracts;
-using Microsoft.AspNetCore.Connections;
-using RabbitMQ.Client;
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
+using Document.Contracts;
+using RabbitMQ.Client;
 
 namespace Document.Api.Messaging;
 
@@ -20,49 +19,51 @@ public sealed class RabbitMqNotificationPublisher
         _logger = logger;
     }
 
-    public async Task PublishAsync(DocumentNotificationMessage message, CancellationToken cancellationToken = default)
+    public async Task PublishAsync(string routingKey, DocumentEvent @event, CancellationToken cancellationToken = default)
     {
         try
         {
             await using var connection = await _factory.CreateConnectionAsync(cancellationToken);
             await using var channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
 
-            await channel.QueueDeclareAsync(
-                queue: QueueNames.NotificationQueue,
+            // Khai báo Topic Exchange bền vững
+            await channel.ExchangeDeclareAsync(
+                exchange: EventNames.Exchange,
+                type: ExchangeType.Topic,
                 durable: true,
-                exclusive: false,
                 autoDelete: false,
                 arguments: null,
                 cancellationToken: cancellationToken);
 
-            var json = JsonSerializer.Serialize(message);
+            var json = JsonSerializer.Serialize(@event);
             var body = Encoding.UTF8.GetBytes(json);
 
             var properties = new BasicProperties
             {
                 ContentType = "application/json",
-                MessageId = message.MessageId,
+                MessageId = @event.EventId,
+                Type = @event.EventType,
                 Persistent = true
             };
 
             await channel.BasicPublishAsync(
-                exchange: string.Empty,
-                routingKey: QueueNames.NotificationQueue,
+                exchange: EventNames.Exchange,
+                routingKey: routingKey,
                 mandatory: false,
                 basicProperties: properties,
                 body: body,
                 cancellationToken: cancellationToken);
 
             _logger.LogInformation(
-                "[RabbitMQ] Da publish thong diep {MessageId} ({EventType}) vao queue '{Queue}' cho nguoi nhan '{Recipient}'.",
-                message.MessageId, message.EventType, QueueNames.NotificationQueue, message.Recipient);
+                "[RabbitMQ Pub/Sub] Da phat su kien {EventId} | Exchange='{Exchange}' | RoutingKey='{RoutingKey}'",
+                @event.EventId, EventNames.Exchange, routingKey);
         }
         catch (Exception ex)
         {
             _logger.LogError(
                 ex,
-                "[RabbitMQ] Khong the publish thong diep {MessageId} cho tai lieu {DocumentId}. Kiem tra broker da chay chua.",
-                message.MessageId, message.DocumentId);
+                "[RabbitMQ Pub/Sub] Khong the phat su kien {EventId} ({RoutingKey}). Kiem tra broker da chay chua.",
+                @event.EventId, routingKey);
         }
     }
 }

@@ -1,18 +1,27 @@
 ﻿namespace Document.Contracts;
 
-public static class QueueNames
+public static class EventNames
 {
-    public const string NotificationQueue = "document.notification.queue";
+    public const string Exchange = "document.events";
 }
 
-public sealed record DocumentNotificationMessage(
-    string MessageId,
+public static class DocumentRoutingKeys
+{
+    public const string Created = "document.created";
+    public const string Submitted = "document.submitted";
+    public const string Approved = "document.approved";
+    public const string Rejected = "document.rejected";
+}
+
+public sealed record DocumentEvent(
+    string EventId,
+    string EventType,      // Khớp với routing key: document.submitted, document.approved...
     Guid DocumentId,
     string Title,
-    string EventType,      // DocumentSubmitted | DocumentApproved | DocumentRejected
     string NewStatus,
     string PerformedBy,
-    string Recipient,      // Người nhận thông báo (Approver hoặc CreatedBy)
-    string Content,
-    DateTimeOffset CreatedAt
+    string Recipient,
+    string Message,
+    string Version,
+    DateTimeOffset Timestamp
 );

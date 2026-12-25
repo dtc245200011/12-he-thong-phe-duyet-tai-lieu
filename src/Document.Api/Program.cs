@@ -34,7 +34,7 @@ app.MapGet("/", () => Results.Ok(new
 }));
 
 // 1. POST /documents - Tạo tài liệu mới
-app.MapPost("/documents", (CreateDocumentRequest request) =>
+app.MapPost("/documents", async (CreateDocumentRequest request, RabbitMqNotificationPublisher publisher, CancellationToken cancellationToken) =>
 {
     if (string.IsNullOrWhiteSpace(request.Title) ||
         string.IsNullOrWhiteSpace(request.CreatedBy) ||
@@ -63,6 +63,22 @@ app.MapPost("/documents", (CreateDocumentRequest request) =>
         Comment: "Khoi tao tai lieu nhap",
         Timestamp: entity.CreatedAt
     ));
+
+    await publisher.PublishAsync(
+    DocumentRoutingKeys.Created,
+    new DocumentEvent(
+        EventId: $"EVT-{Guid.NewGuid():N}",
+        EventType: DocumentRoutingKeys.Created,
+        DocumentId: entity.Id,
+        Title: entity.Title,
+        NewStatus: entity.Status,
+        PerformedBy: entity.CreatedBy,
+        Recipient: entity.CreatedBy,
+        Message: $"Tai lieu '{entity.Title}' vua duoc khoi tao o trang thai Draft.",
+        Version: "1.0",
+        Timestamp: entity.CreatedAt
+    ),
+    cancellationToken);
 
     documents.Add(entity);
 
@@ -181,17 +197,21 @@ app.MapPost("/documents/{id:guid}/submit", async (
         .Group(DocumentHub.GetUserGroup(entity.Approver))
         .SendAsync("DocumentNotification", notification, cancellationToken);
 
-    await publisher.PublishAsync(new DocumentNotificationMessage(
-        MessageId: $"MSG-{Guid.NewGuid():N}",
+    await publisher.PublishAsync(
+    DocumentRoutingKeys.Submitted,
+    new DocumentEvent(
+        EventId: $"EVT-{Guid.NewGuid():N}",
+        EventType: DocumentRoutingKeys.Submitted,
         DocumentId: entity.Id,
         Title: entity.Title,
-        EventType: "DocumentSubmitted",
         NewStatus: entity.Status,
         PerformedBy: entity.CreatedBy,
         Recipient: entity.Approver,
-        Content: $"Ban co tai lieu moi '{entity.Title}' can phe duyet tu {entity.CreatedBy}.",
-        CreatedAt: now
-    ), cancellationToken);
+        Message: $"Ban co tai lieu moi '{entity.Title}' can phe duyet tu {entity.CreatedBy}.",
+        Version: "1.0",
+        Timestamp: now
+    ),
+    cancellationToken);
 
     return Results.Ok(MapToDetailDto(entity));
 });
@@ -230,17 +250,21 @@ app.MapPost("/documents/{id:guid}/approve", async (Guid id, ReviewDocumentReques
         .Group(DocumentHub.GetUserGroup(entity.CreatedBy))
         .SendAsync("DocumentNotification", notification);
 
-    await publisher.PublishAsync(new DocumentNotificationMessage(
-    MessageId: $"MSG-{Guid.NewGuid():N}",
-    DocumentId: entity.Id,
-    Title: entity.Title,
-    EventType: "DocumentApproved",
-    NewStatus: entity.Status,
-    PerformedBy: request.PerformedBy.Trim(),
-    Recipient: entity.CreatedBy,
-    Content: $"Tai lieu '{entity.Title}' da duoc phe duyet. Ghi chu: {comment}",
-    CreatedAt: now
-), cancellationToken);
+    await publisher.PublishAsync(
+    DocumentRoutingKeys.Approved,
+    new DocumentEvent(
+        EventId: $"EVT-{Guid.NewGuid():N}",
+        EventType: DocumentRoutingKeys.Approved,
+        DocumentId: entity.Id,
+        Title: entity.Title,
+        NewStatus: entity.Status,
+        PerformedBy: request.PerformedBy.Trim(),
+        Recipient: entity.CreatedBy,
+        Message: $"Tai lieu '{entity.Title}' da duoc phe duyet. Ghi chu: {comment}",
+        Version: "1.0",
+        Timestamp: now
+    ),
+    cancellationToken);
 
     return Results.Ok(MapToDetailDto(entity));
 });
@@ -278,17 +302,21 @@ app.MapPost("/documents/{id:guid}/reject", async (Guid id, ReviewDocumentRequest
         .Group(DocumentHub.GetUserGroup(entity.CreatedBy))
         .SendAsync("DocumentNotification", notification);
 
-    await publisher.PublishAsync(new DocumentNotificationMessage(
-    MessageId: $"MSG-{Guid.NewGuid():N}",
-    DocumentId: entity.Id,
-    Title: entity.Title,
-    EventType: "DocumentRejected",
-    NewStatus: entity.Status,
-    PerformedBy: request.PerformedBy.Trim(),
-    Recipient: entity.CreatedBy,
-    Content: $"Tai lieu '{entity.Title}' bi tu choi. Ly do: {comment}",
-    CreatedAt: now
-), cancellationToken);
+    await publisher.PublishAsync(
+    DocumentRoutingKeys.Rejected,
+    new DocumentEvent(
+        EventId: $"EVT-{Guid.NewGuid():N}",
+        EventType: DocumentRoutingKeys.Rejected,
+        DocumentId: entity.Id,
+        Title: entity.Title,
+        NewStatus: entity.Status,
+        PerformedBy: request.PerformedBy.Trim(),
+        Recipient: entity.CreatedBy,
+        Message: $"Tai lieu '{entity.Title}' bi tu choi. Ly do: {comment}",
+        Version: "1.0",
+        Timestamp: now
+    ),
+    cancellationToken);
 
     return Results.Ok(MapToDetailDto(entity));
 });
