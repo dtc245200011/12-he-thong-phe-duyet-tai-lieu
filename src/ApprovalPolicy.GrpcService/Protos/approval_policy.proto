@@ -1,0 +1,23 @@
+﻿syntax = "proto3";
+
+option csharp_namespace = "ApprovalPolicy.Grpc";
+
+package approvalpolicy;
+
+service PolicyValidator {
+  rpc ValidateForSubmission (ValidateDocumentRequest) returns (ValidateDocumentReply);
+}
+
+message ValidateDocumentRequest {
+  string document_id = 1;
+  string title = 2;
+  string content = 3;
+  string created_by = 4;
+  string approver = 5;
+}
+
+message ValidateDocumentReply {
+  bool is_valid = 1;
+  string message = 2;
+  string checked_at = 3;
+}

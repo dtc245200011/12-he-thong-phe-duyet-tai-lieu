@@ -3,10 +3,20 @@ using Document.Api.Models;
 using Document.Api.Hubs;
 using Microsoft.AspNetCore.SignalR;
 using Document.Api.GraphQL;
+using ApprovalPolicy.Grpc;
+using Grpc.Core;
+using Grpc.Net.Client;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<ConnectionTracker>();
+
+var policyGrpcUrl = builder.Configuration["GrpcServices:ApprovalPolicyUrl"] ?? "http://localhost:5200";
+builder.Services.AddSingleton(_ =>
+{
+    var channel = GrpcChannel.ForAddress(policyGrpcUrl);
+    return new PolicyValidator.PolicyValidatorClient(channel);
+});
 
 var app = builder.Build();
 app.MapHub<DocumentHub>("/hubs/documents");
@@ -89,7 +99,11 @@ app.MapGet("/documents/{id:guid}", (Guid id) =>
 });
 
 // 4. POST /documents/{id}/submit-with-notification - Gửi tài liệu phê duyệt và đẩy thông báo real-time
-app.MapPost("/documents/{id:guid}/submit", async (Guid id, IHubContext<DocumentHub> hubContext) =>
+app.MapPost("/documents/{id:guid}/submit", async (
+    Guid id,
+    IHubContext<DocumentHub> hubContext,
+    PolicyValidator.PolicyValidatorClient policyClient,
+    CancellationToken cancellationToken) =>
 {
     var entity = documents.FirstOrDefault(d => d.Id == id);
     if (entity is null)
@@ -104,21 +118,64 @@ app.MapPost("/documents/{id:guid}/submit", async (Guid id, IHubContext<DocumentH
             $"Chi co the gui duyet tai lieu o trang thai Draft. Trang thai hien tai: {entity.Status}."));
     }
 
+    // Gọi dịch vụ nội bộ ApprovalPolicy.GrpcService qua gRPC (HTTP/2)
+    try
+    {
+        var grpcRequest = new ValidateDocumentRequest
+        {
+            DocumentId = entity.Id.ToString(),
+            Title = entity.Title,
+            Content = entity.Content,
+            CreatedBy = entity.CreatedBy,
+            Approver = entity.Approver
+        };
+
+        var reply = await policyClient.ValidateForSubmissionAsync(
+            grpcRequest,
+            deadline: DateTime.UtcNow.AddSeconds(3),
+            cancellationToken: cancellationToken);
+
+        if (!reply.IsValid)
+        {
+            return Results.BadRequest(new ApiError("POLICY_REJECTED", reply.Message));
+        }
+    }
+    catch (RpcException ex) when (ex.StatusCode == StatusCode.InvalidArgument)
+    {
+        return Results.BadRequest(new ApiError("POLICY_VIOLATION", ex.Status.Detail));
+    }
+    catch (RpcException ex) when (ex.StatusCode == StatusCode.DeadlineExceeded)
+    {
+        return Results.Json(
+            new ApiError("POLICY_TIMEOUT", "Dich vu kiem tra chinh sach (gRPC) phan hoi qua thoi han."),
+            statusCode: StatusCodes.Status504GatewayTimeout);
+    }
+    catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled)
+    {
+        return Results.BadRequest(new ApiError("POLICY_CANCELLED", "Yeu cau kiem tra chinh sach da bi huy."));
+    }
+    catch (RpcException ex)
+    {
+        return Results.Json(
+            new ApiError("POLICY_SERVICE_UNAVAILABLE", $"Khong the ket noi toi ApprovalPolicy.GrpcService ({ex.StatusCode}): {ex.Status.Detail}"),
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    // Chỉ chuyển trạng thái và bắn thông báo SignalR khi gRPC xác nhận hợp lệ
     var now = DateTimeOffset.UtcNow;
     entity.Status = "Submitted";
     entity.UpdatedAt = now;
     entity.History.Add(new ApprovalHistoryEntity(
         Guid.NewGuid(), "Submitted", "Draft", "Submitted",
-        entity.CreatedBy, "Gui tai lieu vao quy trinh phe duyet", now));
+        entity.CreatedBy, "Da vuot qua kiem tra chinh sach gRPC va gui duyet", now));
 
-    // Đẩy thông báo real-time tới Người phê duyệt (Approver)
     var notification = new DocumentNotificationDto(
         entity.Id, entity.Title, "DocumentSubmitted", entity.Status,
         entity.CreatedBy, $"Ban co tai lieu moi can phe duyet tu {entity.CreatedBy}.", now);
 
     await hubContext.Clients
         .Group(DocumentHub.GetUserGroup(entity.Approver))
-        .SendAsync("DocumentNotification", notification);
+        .SendAsync("DocumentNotification", notification, cancellationToken);
 
     return Results.Ok(MapToDetailDto(entity));
 });
