@@ -6,10 +6,13 @@ using Document.Api.GraphQL;
 using ApprovalPolicy.Grpc;
 using Grpc.Core;
 using Grpc.Net.Client;
+using Document.Api.Messaging;
+using Document.Contracts;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<ConnectionTracker>();
+builder.Services.AddSingleton<RabbitMqNotificationPublisher>();
 
 var policyGrpcUrl = builder.Configuration["GrpcServices:ApprovalPolicyUrl"] ?? "http://localhost:5200";
 builder.Services.AddSingleton(_ =>
@@ -102,7 +105,7 @@ app.MapGet("/documents/{id:guid}", (Guid id) =>
 app.MapPost("/documents/{id:guid}/submit", async (
     Guid id,
     IHubContext<DocumentHub> hubContext,
-    PolicyValidator.PolicyValidatorClient policyClient,
+    PolicyValidator.PolicyValidatorClient policyClient, RabbitMqNotificationPublisher publisher,
     CancellationToken cancellationToken) =>
 {
     var entity = documents.FirstOrDefault(d => d.Id == id);
@@ -173,16 +176,29 @@ app.MapPost("/documents/{id:guid}/submit", async (
         entity.Id, entity.Title, "DocumentSubmitted", entity.Status,
         entity.CreatedBy, $"Ban co tai lieu moi can phe duyet tu {entity.CreatedBy}.", now);
 
+
     await hubContext.Clients
         .Group(DocumentHub.GetUserGroup(entity.Approver))
         .SendAsync("DocumentNotification", notification, cancellationToken);
+
+    await publisher.PublishAsync(new DocumentNotificationMessage(
+        MessageId: $"MSG-{Guid.NewGuid():N}",
+        DocumentId: entity.Id,
+        Title: entity.Title,
+        EventType: "DocumentSubmitted",
+        NewStatus: entity.Status,
+        PerformedBy: entity.CreatedBy,
+        Recipient: entity.Approver,
+        Content: $"Ban co tai lieu moi '{entity.Title}' can phe duyet tu {entity.CreatedBy}.",
+        CreatedAt: now
+    ), cancellationToken);
 
     return Results.Ok(MapToDetailDto(entity));
 });
 
 
 // 5. POST /documents/{id}/approve-with-notification - Phê duyệt tài liệu và đẩy thông báo real-time
-app.MapPost("/documents/{id:guid}/approve", async (Guid id, ReviewDocumentRequest request, IHubContext<DocumentHub> hubContext) =>
+app.MapPost("/documents/{id:guid}/approve", async (Guid id, ReviewDocumentRequest request, RabbitMqNotificationPublisher publisher, CancellationToken cancellationToken, IHubContext <DocumentHub> hubContext) =>
 {
     var entity = documents.FirstOrDefault(d => d.Id == id);
     if (entity is null)
@@ -214,11 +230,23 @@ app.MapPost("/documents/{id:guid}/approve", async (Guid id, ReviewDocumentReques
         .Group(DocumentHub.GetUserGroup(entity.CreatedBy))
         .SendAsync("DocumentNotification", notification);
 
+    await publisher.PublishAsync(new DocumentNotificationMessage(
+    MessageId: $"MSG-{Guid.NewGuid():N}",
+    DocumentId: entity.Id,
+    Title: entity.Title,
+    EventType: "DocumentApproved",
+    NewStatus: entity.Status,
+    PerformedBy: request.PerformedBy.Trim(),
+    Recipient: entity.CreatedBy,
+    Content: $"Tai lieu '{entity.Title}' da duoc phe duyet. Ghi chu: {comment}",
+    CreatedAt: now
+), cancellationToken);
+
     return Results.Ok(MapToDetailDto(entity));
 });
 
 // 6. POST /documents/{id}/reject-with-notification - Từ chối tài liệu và đẩy thông báo real-time
-app.MapPost("/documents/{id:guid}/reject", async (Guid id, ReviewDocumentRequest request, IHubContext<DocumentHub> hubContext) =>
+app.MapPost("/documents/{id:guid}/reject", async (Guid id, ReviewDocumentRequest request, RabbitMqNotificationPublisher publisher, CancellationToken cancellationToken, IHubContext <DocumentHub> hubContext) =>
 {
     var entity = documents.FirstOrDefault(d => d.Id == id);
     if (entity is null)
@@ -249,6 +277,18 @@ app.MapPost("/documents/{id:guid}/reject", async (Guid id, ReviewDocumentRequest
     await hubContext.Clients
         .Group(DocumentHub.GetUserGroup(entity.CreatedBy))
         .SendAsync("DocumentNotification", notification);
+
+    await publisher.PublishAsync(new DocumentNotificationMessage(
+    MessageId: $"MSG-{Guid.NewGuid():N}",
+    DocumentId: entity.Id,
+    Title: entity.Title,
+    EventType: "DocumentRejected",
+    NewStatus: entity.Status,
+    PerformedBy: request.PerformedBy.Trim(),
+    Recipient: entity.CreatedBy,
+    Content: $"Tai lieu '{entity.Title}' bi tu choi. Ly do: {comment}",
+    CreatedAt: now
+), cancellationToken);
 
     return Results.Ok(MapToDetailDto(entity));
 });

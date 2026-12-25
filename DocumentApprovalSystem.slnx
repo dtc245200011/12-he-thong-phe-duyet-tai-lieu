@@ -3,5 +3,7 @@
     <Project Path="src/ApprovalPolicy.GrpcService/ApprovalPolicy.GrpcService.csproj" />
     <Project Path="src/Document.Api/Document.Api.csproj" />
     <Project Path="src/Document.Client/Document.Client.csproj" />
+    <Project Path="src/Document.Contracts/Document.Contracts.csproj" />
+    <Project Path="src/Notification.Service/Notification.Service.csproj" />
   </Folder>
 </Solution>
